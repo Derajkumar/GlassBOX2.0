@@ -1,12 +1,11 @@
 /**
  * Lightweight localStorage-backed adapter implementing the exact same contract
  * as the Firestore/Auth layer when VITE_FIREBASE_* keys are not configured yet.
- * Lets the live GitHub Pages app work end-to-end immediately with persistence
- * across refreshes and live Customer ↔ Artisan sync inside the browser.
+ * Enforces the same strict Customer vs Approved Artisan vs Admin rules.
  */
 
-const DB_KEY = 'glassbox_local_db_v1'
-const AUTH_KEY = 'glassbox_local_user_uid'
+const DB_KEY = 'glassbox_local_db_v2'
+const AUTH_KEY = 'glassbox_local_user_uid_v2'
 
 const listeners = new Set()
 
@@ -27,9 +26,9 @@ function emptyDb() {
     makers: {},
     portfolioItems: [],
     orders: [],
-    quotes: {}, // { [orderId]: { [artisanId]: quote } }
-    messages: {}, // { [orderId]: message[] }
-    updates: {}, // { [orderId]: update[] }
+    quotes: {},
+    messages: {},
+    updates: {},
     notifications: [],
   }
 }
@@ -122,7 +121,7 @@ function pushNotification(db, { recipientId, actorId, type, orderId = null, titl
 }
 
 function syncMaker(db, profile) {
-  if (!profile.isArtisan) {
+  if (profile.artisanStatus !== 'approved' || !profile.isArtisan) {
     delete db.makers[profile.uid]
     return
   }
@@ -148,32 +147,49 @@ export function localWatchAuth(cb) {
   })
 }
 
-export async function localSignUp({ email, password, displayName, role, craft, city, bio }) {
+export async function localSignUp({
+  email,
+  password,
+  displayName,
+  applyAsArtisan = false,
+  phone = '',
+  craft = '',
+  city = '',
+  bio = '',
+}) {
   const cleanEmail = (email || '').trim().toLowerCase()
   if (!cleanEmail) throw new Error('Please enter your email address.')
   if (!password || password.length < 6) throw new Error('Password should be at least 6 characters.')
+  if (applyAsArtisan && (!phone.trim() || phone.trim().length < 7)) {
+    throw new Error('Phone number is required so our admin can call to verify your studio.')
+  }
+
   const db = readDb()
   const existing = Object.values(db.users).find((u) => u.email?.toLowerCase() === cleanEmail)
   if (existing) throw new Error('An account already exists with this email. Try signing in instead.')
 
   const id = uid('usr')
+  const t = nowMs()
   const profile = {
     uid: id,
     id,
     email: cleanEmail,
-    password, // local browser demo only; never sent anywhere
-    displayName: (displayName || cleanEmail.split('@')[0] || 'Maker').trim().slice(0, 80),
-    role: role === 'artisan' ? 'artisan' : 'customer',
-    isArtisan: role === 'artisan',
+    password,
+    displayName: (displayName || cleanEmail.split('@')[0] || 'Member').trim().slice(0, 80),
+    role: 'customer',
+    isArtisan: false,
+    artisanStatus: applyAsArtisan ? 'pending' : 'none',
+    artisanAppliedAt: applyAsArtisan ? t : null,
+    artisanReviewedNote: '',
+    phone: (phone || '').trim().slice(0, 30),
     craft: (craft || '').trim().slice(0, 100),
     city: (city || '').trim().slice(0, 100),
     bio: (bio || '').trim().slice(0, 500),
     avatarDataUrl: null,
-    createdAt: nowMs(),
-    updatedAt: nowMs(),
+    createdAt: t,
+    updatedAt: t,
   }
   db.users[id] = profile
-  syncMaker(db, profile)
   writeDb(db)
   setCurrentUid(id)
   return profile
@@ -190,29 +206,33 @@ export async function localSignIn({ email, password }) {
   return toAuthUser(user)
 }
 
-export async function localQuickDemo(preferredRole = 'customer') {
+export async function localQuickDemo() {
   const db = readDb()
-  const email = preferredRole === 'artisan' ? 'maker@glassbox.local' : 'guest@glassbox.local'
+  const email = 'guest@glassbox.local'
   let profile = Object.values(db.users).find((u) => u.email === email)
   if (!profile) {
     const id = uid('usr')
+    const t = nowMs()
     profile = {
       uid: id,
       id,
       email,
       password: null,
-      displayName: preferredRole === 'artisan' ? 'Studio Maker' : 'Glassbox Guest',
-      role: preferredRole,
-      isArtisan: preferredRole === 'artisan',
-      craft: preferredRole === 'artisan' ? 'Woodwork & Craft' : '',
-      city: preferredRole === 'artisan' ? 'Jaipur, RJ' : '',
+      displayName: 'Glassbox Guest',
+      role: 'customer',
+      isArtisan: false,
+      artisanStatus: 'none',
+      artisanAppliedAt: null,
+      artisanReviewedNote: '',
+      phone: '',
+      craft: '',
+      city: '',
       bio: '',
       avatarDataUrl: null,
-      createdAt: nowMs(),
-      updatedAt: nowMs(),
+      createdAt: t,
+      updatedAt: t,
     }
     db.users[id] = profile
-    syncMaker(db, profile)
     writeDb(db)
   }
   setCurrentUid(profile.uid)
@@ -233,20 +253,84 @@ export function localSubscribeUserProfile(userId, cb) {
 export async function localSaveUserProfile(userId, updates) {
   const db = readDb()
   const existing = db.users[userId] || { uid: userId, id: userId, email: '', createdAt: nowMs() }
+  const isApproved = existing.artisanStatus === 'approved'
   const next = {
     ...existing,
     displayName: (updates.displayName ?? existing.displayName ?? 'Member').trim().slice(0, 80),
-    isArtisan: typeof updates.isArtisan === 'boolean' ? updates.isArtisan : Boolean(existing.isArtisan),
+    role: isApproved && updates.role === 'artisan' ? 'artisan' : 'customer',
+    phone: (updates.phone ?? existing.phone ?? '').trim().slice(0, 30),
     craft: (updates.craft ?? existing.craft ?? '').trim().slice(0, 100),
     city: (updates.city ?? existing.city ?? '').trim().slice(0, 100),
     bio: (updates.bio ?? existing.bio ?? '').trim().slice(0, 500),
-    avatarDataUrl: updates.avatarDataUrl !== undefined ? updates.avatarDataUrl : existing.avatarDataUrl ?? null,
+    avatarDataUrl:
+      updates.avatarDataUrl !== undefined ? updates.avatarDataUrl : existing.avatarDataUrl ?? null,
     updatedAt: nowMs(),
   }
   db.users[userId] = next
   syncMaker(db, next)
   writeDb(db)
   return next
+}
+
+export async function localApplyForArtisan(userId, { displayName, phone, craft, city, bio }) {
+  const db = readDb()
+  const existing = db.users[userId]
+  if (!existing) throw new Error('Account not found.')
+  if (existing.artisanStatus === 'approved') throw new Error('Your studio is already approved.')
+  if (!phone?.trim() || phone.trim().length < 7) {
+    throw new Error('Please enter a valid phone number for our verification call.')
+  }
+  const t = nowMs()
+  const next = {
+    ...existing,
+    displayName: (displayName ?? existing.displayName ?? 'Artisan').trim().slice(0, 80),
+    phone: phone.trim().slice(0, 30),
+    craft: (craft || '').trim().slice(0, 100),
+    city: (city || '').trim().slice(0, 100),
+    bio: (bio || '').trim().slice(0, 500),
+    artisanStatus: 'pending',
+    artisanAppliedAt: t,
+    artisanReviewedNote: '',
+    updatedAt: t,
+  }
+  db.users[userId] = next
+  writeDb(db)
+  return next
+}
+
+/* ---------- Admin Review ---------- */
+
+export function localSubscribeArtisanApplications(statusFilter, cb) {
+  return subscribe(() => {
+    const users = Object.values(readDb().users)
+    const filtered = users
+      .filter((u) => (statusFilter === 'all' ? u.artisanStatus !== 'none' : u.artisanStatus === statusFilter))
+      .sort((a, b) => (b.artisanAppliedAt || b.updatedAt || 0) - (a.artisanAppliedAt || a.updatedAt || 0))
+    cb(filtered)
+  })
+}
+
+export async function localReviewArtisanApplication(targetUid, decision, note = '') {
+  const db = readDb()
+  const target = db.users[targetUid]
+  if (!target) throw new Error('Applicant not found.')
+  const approved = decision === 'approved'
+  target.artisanStatus = approved ? 'approved' : 'rejected'
+  target.isArtisan = approved
+  target.artisanReviewedNote = (note || '').trim().slice(0, 300)
+  target.updatedAt = nowMs()
+  syncMaker(db, target)
+  pushNotification(db, {
+    recipientId: targetUid,
+    actorId: 'admin',
+    type: approved ? 'quote_accepted' : 'quote_declined',
+    orderId: null,
+    title: approved ? 'Your Artisan Studio is approved!' : 'Artisan application update',
+    body: approved
+      ? 'Welcome! You can now switch into Artisan Studio from the top bar.'
+      : note?.trim() || 'Please update your studio details and re-apply.',
+  })
+  writeDb(db)
 }
 
 /* ---------- Makers & Portfolio ---------- */
@@ -273,6 +357,10 @@ export function localSubscribeMyPortfolio(ownerId, cb) {
 
 export async function localAddPortfolioItem(payload) {
   const db = readDb()
+  const owner = db.users[payload.ownerId]
+  if (!owner || owner.artisanStatus !== 'approved') {
+    throw new Error('Only admin-approved artisans can publish portfolio pieces.')
+  }
   const item = {
     id: uid('pf'),
     ownerId: payload.ownerId,
@@ -478,6 +566,10 @@ export function localSubscribeOwnQuote(orderId, artisanUid, cb) {
 
 export async function localSubmitQuote(orderRef, artisan, { amount, turnaroundDays, note }) {
   const db = readDb()
+  const maker = db.users[artisan.uid]
+  if (!maker || maker.artisanStatus !== 'approved') {
+    throw new Error('Only admin-approved artisans can submit quotes.')
+  }
   if (!db.quotes[orderRef.id]) db.quotes[orderRef.id] = {}
   const existing = db.quotes[orderRef.id][artisan.uid]
   db.quotes[orderRef.id][artisan.uid] = {
@@ -554,7 +646,7 @@ export async function localDeclineQuote(orderRef, quote, customer) {
     recipientId: quote.artisanId,
     actorId: customer.uid,
     type: 'quote_declined',
-    orderId: orderRef.id,
+    orderId: order.id,
     title: 'Quote declined',
     body: `${customer.displayName} declined your quote on "${orderRef.title}".`,
   })

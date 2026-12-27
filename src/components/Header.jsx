@@ -4,9 +4,11 @@ import {
   Bell,
   CheckCheck,
   ChevronDown,
+  Clock3,
   LogOut,
   Menu,
   Settings,
+  ShieldCheck,
   UserRound,
   X,
 } from 'lucide-react'
@@ -20,6 +22,7 @@ export default function Header({
   setRole,
   user,
   profile,
+  isAdmin,
   notifications = [],
   onOpenAuth,
   onOpenProfile,
@@ -36,7 +39,9 @@ export default function Header({
   const notifId = useId()
   const accountId = useId()
 
-  const appMode = page === 'customer' || page === 'artisan' || page === 'order'
+  const appMode = page === 'customer' || page === 'artisan' || page === 'order' || page === 'admin'
+  const isApprovedArtisan = profile?.artisanStatus === 'approved'
+  const isPendingArtisan = profile?.artisanStatus === 'pending'
   const unreadCount = notifications.filter((n) => !n.read).length
 
   useEffect(() => {
@@ -88,38 +93,63 @@ export default function Header({
         <Logo onClick={() => go('home')} />
 
         {appMode && user ? (
-          <div className="hidden items-center gap-1 rounded-full border border-sand-300 bg-sand-100 p-1 sm:flex">
-            <button
-              type="button"
-              onClick={() => {
-                setRole('customer')
-                go('customer')
-              }}
-              aria-pressed={role === 'customer'}
-              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
-                role === 'customer'
-                  ? 'bg-espresso text-ivory shadow-sm'
-                  : 'text-walnut hover:text-espresso'
-              }`}
-            >
-              Customer
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setRole('artisan')
-                go('artisan')
-              }}
-              aria-pressed={role === 'artisan'}
-              className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
-                role === 'artisan'
-                  ? 'bg-espresso text-ivory shadow-sm'
-                  : 'text-walnut hover:text-espresso'
-              }`}
-            >
-              Artisan Studio
-            </button>
-          </div>
+          isApprovedArtisan ? (
+            <div className="hidden items-center gap-1 rounded-full border border-sand-300 bg-sand-100 p-1 sm:flex">
+              <button
+                type="button"
+                onClick={() => {
+                  setRole('customer')
+                  go('customer')
+                }}
+                aria-pressed={role === 'customer' && page !== 'admin'}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                  role === 'customer' && page !== 'admin'
+                    ? 'bg-espresso text-ivory shadow-sm'
+                    : 'text-walnut hover:text-espresso'
+                }`}
+              >
+                Customer
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRole('artisan')
+                  go('artisan')
+                }}
+                aria-pressed={role === 'artisan' && page !== 'admin'}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                  role === 'artisan' && page !== 'admin'
+                    ? 'bg-espresso text-ivory shadow-sm'
+                    : 'text-walnut hover:text-espresso'
+                }`}
+              >
+                Artisan Studio
+              </button>
+            </div>
+          ) : (
+            <div className="hidden items-center gap-2 sm:flex">
+              <span className="rounded-full border border-sand-300 bg-sand-100 px-3.5 py-1.5 text-xs font-semibold text-espresso">
+                Customer Workspace
+              </span>
+              {isPendingArtisan ? (
+                <button
+                  type="button"
+                  onClick={() => go('artisan')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-ochre-100 bg-ochre-50 px-3 py-1.5 text-xs font-semibold text-ochre-600"
+                >
+                  <Clock3 size={13} /> Artisan review pending
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => go('artisan')}
+                  className="rounded-full px-3 py-1.5 text-xs font-semibold text-clay-600 hover:bg-clay-50"
+                >
+                  Apply as Artisan
+                </button>
+              )}
+            </div>
+          )
         ) : (
           <nav aria-label="Primary navigation" className="hidden items-center gap-8 md:flex">
             <button
@@ -156,6 +186,20 @@ export default function Header({
         <div className="hidden items-center gap-2.5 md:flex">
           {user ? (
             <>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => go('admin')}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-semibold transition ${
+                    page === 'admin'
+                      ? 'border-espresso bg-espresso text-ivory'
+                      : 'border-sand-300 bg-ivory text-espresso hover:border-espresso/40'
+                  }`}
+                >
+                  <ShieldCheck size={14} /> Admin
+                </button>
+              )}
+
               <div ref={notifWrapRef} className="relative">
                 <button
                   type="button"
@@ -259,11 +303,18 @@ export default function Header({
                 {accountOpen && (
                   <div
                     id={accountId}
-                    className="fade-up absolute right-0 mt-2 w-60 overflow-hidden rounded-2xl border border-sand-300 bg-ivory p-2 shadow-lifted"
+                    className="fade-up absolute right-0 mt-2 w-64 overflow-hidden rounded-2xl border border-sand-300 bg-ivory p-2 shadow-lifted"
                   >
                     <div className="border-b border-sand-200 px-3 py-2.5">
                       <p className="truncate text-sm font-semibold text-espresso">{displayName}</p>
                       <p className="truncate text-xs text-taupe">{user.email}</p>
+                      <p className="mt-1 text-[10px] font-bold uppercase tracking-[0.14em] text-clay-600">
+                        {isApprovedArtisan
+                          ? 'Verified Artisan · Customer'
+                          : isPendingArtisan
+                            ? 'Customer · Artisan Pending'
+                            : 'Customer'}
+                      </p>
                     </div>
                     <div className="py-1.5">
                       <button
@@ -284,8 +335,21 @@ export default function Header({
                         }}
                         className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-walnut hover:bg-sand-100 hover:text-espresso"
                       >
-                        <Settings size={15} /> Artisan studio
+                        <Settings size={15} />{' '}
+                        {isApprovedArtisan ? 'Artisan studio' : 'Apply as an Artisan'}
                       </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAccountOpen(false)
+                            go('admin')
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-walnut hover:bg-sand-100 hover:text-espresso"
+                        >
+                          <ShieldCheck size={15} /> Admin approvals
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -366,14 +430,23 @@ export default function Header({
                   size="sm"
                   variant={role === 'artisan' && appMode ? 'dark' : 'secondary'}
                   onClick={() => {
-                    setRole('artisan')
+                    if (isApprovedArtisan) setRole('artisan')
                     go('artisan')
                   }}
                 >
-                  Artisan Studio
+                  {isApprovedArtisan ? 'Artisan Studio' : 'Apply Artisan'}
                 </Button>
               </div>
               <div className="flex flex-col gap-1 border-t border-sand-200 pt-2">
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => go('admin')}
+                    className="rounded-xl px-3 py-2.5 text-left text-sm font-medium text-espresso hover:bg-sand-100"
+                  >
+                    Admin approvals
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -427,7 +500,7 @@ export default function Header({
                 }}
                 className="rounded-xl px-3 py-3 text-left text-sm font-medium text-espresso hover:bg-sand-100"
               >
-                Join as an artisan
+                Apply as an artisan
               </button>
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <Button

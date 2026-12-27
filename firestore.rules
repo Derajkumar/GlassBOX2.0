@@ -8,20 +8,29 @@ rules_version = '2';
 // Media:   Client-side compressed JPEG/WebP/PNG/GIF base64 data URLs
 //          stored inline with strict size bounds (< 1 MiB doc limit).
 //
-// Collection: users/{uid} (PRIVATE — contains PII email)
+// Collection: users/{uid} (PRIVATE — contains PII email & phone)
 // Document ID: Firebase Auth UID
 // Fields:
 //   - uid: string (required, == path uid, immutable)
 //   - email: string (required, <= 200, valid email format, matches auth token on create)
 //   - displayName: string (required, 1..80)
-//   - role: string (required, 'customer' | 'artisan')
-//   - isArtisan: bool (required)
+//   - phone: string (required, 0..30; >= 7 when artisanStatus == 'pending')
+//   - role: string (required, 'customer' | 'artisan'; 'artisan' only if artisanStatus == 'approved')
+//   - isArtisan: bool (required; false on create, only admin can set true on approval)
+//   - artisanStatus: string (required, 'none' | 'pending' | 'approved' | 'rejected')
+//   - artisanAppliedAt: timestamp | null (required)
+//   - artisanReviewedNote: string (required, 0..300; only admin can modify)
 //   - craft: string (required, 0..100)
 //   - city: string (required, 0..100)
 //   - bio: string (required, 0..500)
 //   - avatarDataUrl: string | null (required, <= 250000, safe raster image data URL if non-null)
 //   - createdAt: timestamp (required, immutable)
 //   - updatedAt: timestamp (required)
+//
+// Collection: admins/{uid} (Admin allowlist — managed only via Firebase Console / Admin SDK)
+// Document ID: Firebase Auth UID
+// Fields:
+//   - Read by owner only; all client writes denied.
 //
 // Collection: makers/{uid} (PUBLIC storefront — NO email or PII)
 // Document ID: Firebase Auth UID
@@ -126,12 +135,27 @@ service cloud.firestore {
     // Core Helper Functions
     // ===============================================================
 
-    function isAuthenticated() {
+    function isSignedIn() {
       return request.auth != null;
     }
 
+    function isAuthenticated() {
+      return isSignedIn();
+    }
+
     function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isApprovedArtisan() {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.artisanStatus == 'approved';
     }
 
     function hasExactFields(data, fields) {
@@ -256,15 +280,20 @@ service cloud.firestore {
 
     function isValidUser(data, uid) {
       return hasExactFields(data, [
-               'uid', 'email', 'displayName', 'role', 'isArtisan',
+               'uid', 'email', 'displayName', 'phone', 'role', 'isArtisan',
+               'artisanStatus', 'artisanAppliedAt', 'artisanReviewedNote',
                'craft', 'city', 'bio', 'avatarDataUrl', 'createdAt', 'updatedAt'
              ]) &&
              data.uid is string &&
              data.uid == uid &&
              isValidEmail(data.email) &&
              isBoundedString(data.displayName, 1, 80) &&
+             isBoundedString(data.phone, 0, 30) &&
              data.role in ['customer', 'artisan'] &&
              data.isArtisan is bool &&
+             data.artisanStatus in ['none', 'pending', 'approved', 'rejected'] &&
+             (data.artisanAppliedAt == null || data.artisanAppliedAt is timestamp) &&
+             isBoundedString(data.artisanReviewedNote, 0, 300) &&
              isBoundedString(data.craft, 0, 100) &&
              isBoundedString(data.city, 0, 100) &&
              isBoundedString(data.bio, 0, 500) &&
@@ -484,7 +513,8 @@ service cloud.firestore {
     function canArtisanDeclineOrder() {
       let prev = resource.data.declinedBy;
       let next = request.resource.data.declinedBy;
-      return resource.data.status == 'New Request' &&
+      return isApprovedArtisan() &&
+             resource.data.status == 'New Request' &&
              resource.data.customerId != request.auth.uid &&
              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
                'declinedBy', 'updatedAt'
@@ -511,38 +541,100 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // 1. users/{uid} — Private User Profile (Owner Only, No Listing)
+    // 0. admins/{uid} — Admin Allowlist (Console / Admin SDK only)
+    // ===============================================================
+    match /admins/{uid} {
+      allow read: if isOwner(uid);
+      allow write: if false;
+    }
+
+    // ===============================================================
+    // 1. users/{uid} — Private User Profile (Owner + Admin)
     // ===============================================================
     match /users/{uid} {
-      allow get: if isOwner(uid);
-      allow list: if false;
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
       allow create: if isOwner(uid) &&
                        isValidUser(request.resource.data, uid) &&
                        isEmailMatchingAuth(request.resource.data.email) &&
+                       request.resource.data.role == 'customer' &&
+                       request.resource.data.isArtisan == false &&
+                       request.resource.data.artisanStatus in ['none', 'pending'] &&
+                       request.resource.data.artisanReviewedNote == '' &&
+                       (
+                         (request.resource.data.artisanStatus == 'none' &&
+                          request.resource.data.artisanAppliedAt == null) ||
+                         (request.resource.data.artisanStatus == 'pending' &&
+                          request.resource.data.phone.size() >= 7 &&
+                          isValidTimestamp(request.resource.data.artisanAppliedAt))
+                       ) &&
                        isValidTimestamp(request.resource.data.createdAt) &&
                        isValidTimestamp(request.resource.data.updatedAt);
-      allow update: if isOwner(uid) &&
-                       isValidUser(request.resource.data, uid) &&
+      allow update: if isValidUser(request.resource.data, uid) &&
                        request.resource.data.uid == resource.data.uid &&
                        request.resource.data.createdAt == resource.data.createdAt &&
-                       (request.resource.data.email == resource.data.email || isEmailMatchingAuth(request.resource.data.email)) &&
-                       isValidTimestamp(request.resource.data.updatedAt);
+                       isValidTimestamp(request.resource.data.updatedAt) &&
+                       (
+                         (
+                           isOwner(uid) &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'displayName', 'phone', 'craft', 'city', 'bio',
+                             'avatarDataUrl', 'updatedAt', 'role',
+                             'artisanStatus', 'artisanAppliedAt', 'email'
+                           ]) &&
+                           (request.resource.data.email == resource.data.email ||
+                            isEmailMatchingAuth(request.resource.data.email)) &&
+                           request.resource.data.isArtisan == resource.data.isArtisan &&
+                           request.resource.data.artisanReviewedNote == resource.data.artisanReviewedNote &&
+                           (
+                             request.resource.data.role == 'customer' ||
+                             (request.resource.data.role == 'artisan' &&
+                              resource.data.artisanStatus == 'approved')
+                           ) &&
+                           (
+                             (
+                               request.resource.data.artisanStatus == resource.data.artisanStatus &&
+                               request.resource.data.artisanAppliedAt == resource.data.artisanAppliedAt
+                             ) ||
+                             (
+                               resource.data.artisanStatus in ['none', 'rejected'] &&
+                               request.resource.data.artisanStatus == 'pending' &&
+                               request.resource.data.phone.size() >= 7 &&
+                               isValidTimestamp(request.resource.data.artisanAppliedAt)
+                             )
+                           )
+                         ) ||
+                         (
+                           isAdmin() &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'artisanStatus', 'isArtisan', 'artisanReviewedNote', 'updatedAt'
+                           ]) &&
+                           (
+                             (request.resource.data.artisanStatus == 'approved' &&
+                              request.resource.data.isArtisan == true) ||
+                             (request.resource.data.artisanStatus == 'rejected' &&
+                              request.resource.data.isArtisan == false)
+                           )
+                         )
+                       );
       allow delete: if false;
     }
 
     // ===============================================================
-    // 2. makers/{uid} — Public Storefront (No Email/PII, No Stats)
+    // 2. makers/{uid} — Public Storefront (Approved Artisans Only)
     // ===============================================================
     match /makers/{uid} {
       allow read: if true;
       allow create: if isOwner(uid) &&
+                       isApprovedArtisan() &&
                        isValidMaker(request.resource.data, uid) &&
                        isValidTimestamp(request.resource.data.updatedAt);
       allow update: if isOwner(uid) &&
+                       isApprovedArtisan() &&
                        isValidMaker(request.resource.data, uid) &&
                        request.resource.data.uid == resource.data.uid &&
                        isValidTimestamp(request.resource.data.updatedAt);
-      allow delete: if isOwner(uid);
+      allow delete: if isOwner(uid) || isAdmin();
     }
 
     // ===============================================================
@@ -550,27 +642,26 @@ service cloud.firestore {
     // ===============================================================
     match /portfolioItems/{itemId} {
       allow read: if true;
-      allow create: if isAuthenticated() &&
+      allow create: if isSignedIn() &&
+                       isApprovedArtisan() &&
                        isValidPortfolioItem(request.resource.data) &&
                        request.resource.data.ownerId == request.auth.uid &&
                        isValidTimestamp(request.resource.data.createdAt);
-      allow update: if isAuthenticated() &&
-                       resource.data.ownerId == request.auth.uid &&
+      allow update: if (isOwner(resource.data.ownerId) || isAdmin()) &&
                        isValidPortfolioItem(request.resource.data) &&
                        request.resource.data.ownerId == resource.data.ownerId &&
                        request.resource.data.createdAt == resource.data.createdAt;
-      allow delete: if isAuthenticated() &&
-                       resource.data.ownerId == request.auth.uid;
+      allow delete: if isOwner(resource.data.ownerId) || isAdmin();
     }
 
     // ===============================================================
     // 4. orders/{orderId} — Custom Handicraft Commissions
     // ===============================================================
     match /orders/{orderId} {
-      allow read: if isAuthenticated() && (
+      allow read: if isSignedIn() && (
         resource.data.customerId == request.auth.uid ||
         resource.data.artisanId == request.auth.uid ||
-        resource.data.status == 'New Request'
+        (resource.data.status == 'New Request' && isApprovedArtisan())
       );
       allow create: if isAuthenticated() &&
                        isValidOrder(request.resource.data) &&
@@ -614,7 +705,8 @@ service cloud.firestore {
             getOrder(orderId).artisanId == request.auth.uid
           ))
         );
-        allow create: if isAuthenticated() &&
+        allow create: if isSignedIn() &&
+                         isApprovedArtisan() &&
                          request.auth.uid == artisanId &&
                          isValidQuote(request.resource.data, artisanId) &&
                          orderExists(orderId) &&

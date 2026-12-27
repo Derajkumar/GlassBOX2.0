@@ -10,6 +10,7 @@ import {
   PackageCheck,
   Plus,
   Settings,
+  ShieldCheck,
 } from 'lucide-react'
 import Header from './components/Header'
 import Landing from './components/Landing'
@@ -17,6 +18,8 @@ import AuthModal from './components/AuthModal'
 import ProfileModal from './components/ProfileModal'
 import CustomerWorkspace from './components/CustomerWorkspace'
 import ArtisanWorkspace from './components/ArtisanWorkspace'
+import ArtisanApplicationGate from './components/ArtisanApplicationGate'
+import AdminPanel from './components/AdminPanel'
 import OrderDetail from './components/OrderDetail'
 import {
   ConfirmModal,
@@ -43,6 +46,7 @@ import {
   markNotificationRead,
   submitOrderReview,
   submitQuote,
+  subscribeAdminStatus,
   subscribeAssignedOrders,
   subscribeCustomerOrders,
   subscribeMakers,
@@ -62,13 +66,25 @@ function parseHash() {
   const parts = raw.split('/').filter(Boolean)
   if (parts[0] === 'customer') return { page: 'customer', tab: parts[1] || 'overview', orderId: null }
   if (parts[0] === 'artisan') return { page: 'artisan', tab: parts[1] || 'overview', orderId: null }
+  if (parts[0] === 'admin') return { page: 'admin', tab: 'overview', orderId: null }
   if (parts[0] === 'order' && parts[1]) return { page: 'order', tab: 'overview', orderId: parts[1] }
   return { page: 'home', tab: 'overview', orderId: null }
 }
 
-function SideNav({ role, tab, setTab, navigate, onOpenProfile, onLogout, counts }) {
+function SideNav({
+  role,
+  isApprovedArtisan,
+  isAdmin,
+  tab,
+  setTab,
+  navigate,
+  onOpenProfile,
+  onLogout,
+  counts,
+}) {
+  const activeRole = isApprovedArtisan ? role : 'customer'
   const items =
-    role === 'customer'
+    activeRole === 'customer'
       ? [
           ['overview', 'Overview', Layers3, null],
           ['new', 'New request', Plus, null],
@@ -85,7 +101,7 @@ function SideNav({ role, tab, setTab, navigate, onOpenProfile, onLogout, counts 
     <aside className="hidden w-60 shrink-0 lg:block">
       <div className="sticky top-[94px] rounded-2xl border border-sand-300 bg-ivory p-3 shadow-card">
         <p className="px-3 pb-2 pt-2 text-[10px] font-bold uppercase tracking-[0.18em] text-taupe">
-          {role === 'customer' ? 'Customer space' : 'Maker studio'}
+          {activeRole === 'customer' ? 'Customer space' : 'Maker studio'}
         </p>
         <nav className="space-y-1">
           {items.map(([id, label, Icon, badge]) => {
@@ -96,7 +112,7 @@ function SideNav({ role, tab, setTab, navigate, onOpenProfile, onLogout, counts 
                 type="button"
                 onClick={() => {
                   setTab(id)
-                  navigate(role, id)
+                  navigate(activeRole, id)
                 }}
                 aria-current={active ? 'page' : undefined}
                 className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium transition ${
@@ -124,6 +140,26 @@ function SideNav({ role, tab, setTab, navigate, onOpenProfile, onLogout, counts 
         <div className="my-3 border-t border-sand-200" />
 
         <div className="space-y-1">
+          {!isApprovedArtisan && (
+            <button
+              type="button"
+              onClick={() => navigate('artisan')}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-clay-600 hover:bg-clay-50"
+            >
+              <Hammer size={16} />
+              <span className="flex-1">Apply as Artisan</span>
+              <ChevronRight size={14} className="opacity-50" />
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => navigate('admin')}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-walnut hover:bg-sand-100 hover:text-espresso"
+            >
+              <ShieldCheck size={16} /> Admin approvals
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenProfile}
@@ -204,6 +240,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(!isFirebaseConfigured)
   const [user, setUser] = useState(null)
   const [profile, setProfile] = useState(null)
+  const [isAdmin, setIsAdmin] = useState(false)
 
   // Live Firestore collections
   const [makers, setMakers] = useState([])
@@ -216,7 +253,7 @@ export default function App() {
   const [activeOrderDoc, setActiveOrderDoc] = useState(null)
 
   // Modals
-  const [authModal, setAuthModal] = useState({ open: false, role: 'customer', mode: 'signup' })
+  const [authModal, setAuthModal] = useState({ open: false, portal: 'customer', mode: 'signup' })
   const [profileOpen, setProfileOpen] = useState(false)
   const [quoteModal, setQuoteModal] = useState({ open: false, order: null, existingQuote: null })
   const [paymentOrder, setPaymentOrder] = useState(null)
@@ -227,6 +264,8 @@ export default function App() {
   // Toasts
   const [toasts, setToasts] = useState([])
   const toastTimers = useRef(new Map())
+
+  const isApprovedArtisan = profile?.artisanStatus === 'approved'
 
   const dismissToast = useCallback((id) => {
     const timer = toastTimers.current.get(id)
@@ -261,6 +300,9 @@ export default function App() {
       setArtisanTab(next)
       setOrderId(null)
       window.location.hash = `#/artisan/${next}`
+    } else if (dest === 'admin') {
+      setOrderId(null)
+      window.location.hash = '#/admin'
     } else if (dest === 'home') {
       setOrderId(null)
       window.location.hash = ''
@@ -275,7 +317,6 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [])
 
-  // Listen to browser hash back/forward navigation
   useEffect(() => {
     const onHashChange = () => {
       const next = parseHash()
@@ -288,6 +329,8 @@ export default function App() {
         setRole('artisan')
         setArtisanTab(next.tab)
         setOrderId(null)
+      } else if (next.page === 'admin') {
+        setOrderId(null)
       } else if (next.page === 'order' && next.orderId) {
         setOrderId(next.orderId)
       } else {
@@ -298,7 +341,6 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])
 
-  // Public homepage data
   useEffect(() => {
     const u1 = subscribeMakers(setMakers, () => setMakers([]))
     const u2 = subscribePublicPortfolio(setPublicPortfolio, () => setPublicPortfolio([]))
@@ -308,7 +350,6 @@ export default function App() {
     }
   }, [])
 
-  // Auth listener
   useEffect(() => {
     return watchAuth((nextUser) => {
       setUser(nextUser)
@@ -317,6 +358,7 @@ export default function App() {
         ensureUserProfile(nextUser).catch(() => {})
       } else {
         setProfile(null)
+        setIsAdmin(false)
         setCustomerOrders([])
         setOpenOrders([])
         setAssignedOrders([])
@@ -327,23 +369,43 @@ export default function App() {
     })
   }, [])
 
-  // User-scoped Firestore listeners
+  // Profile, customer orders, notifications, admin status
   useEffect(() => {
     if (!user?.uid) return undefined
     const unsubs = [
       subscribeUserProfile(user.uid, (p) => {
         setProfile(p)
       }),
+      subscribeAdminStatus(user.uid, setIsAdmin),
       subscribeCustomerOrders(user.uid, setCustomerOrders, () => {}),
-      subscribeOpenOrders(setOpenOrders, () => {}),
-      subscribeAssignedOrders(user.uid, setAssignedOrders, () => {}),
-      subscribeMyPortfolio(user.uid, setMyPortfolio, () => {}),
       subscribeNotifications(user.uid, setNotifications, () => {}),
     ]
     return () => unsubs.forEach((u) => u())
   }, [user?.uid])
 
-  // Single order subscription when viewing /#/order/<id>
+  // Artisan-only subscriptions: ONLY when admin-approved!
+  useEffect(() => {
+    if (!user?.uid || !isApprovedArtisan) {
+      setOpenOrders([])
+      setAssignedOrders([])
+      setMyPortfolio([])
+      return undefined
+    }
+    const unsubs = [
+      subscribeOpenOrders(setOpenOrders, () => {}),
+      subscribeAssignedOrders(user.uid, setAssignedOrders, () => {}),
+      subscribeMyPortfolio(user.uid, setMyPortfolio, () => {}),
+    ]
+    return () => unsubs.forEach((u) => u())
+  }, [user?.uid, isApprovedArtisan])
+
+  // Force role back to customer if not an approved artisan
+  useEffect(() => {
+    if (profile && !isApprovedArtisan && role === 'artisan' && page !== 'artisan') {
+      setRole('customer')
+    }
+  }, [profile, isApprovedArtisan, role, page])
+
   useEffect(() => {
     if (!orderId || !user?.uid) {
       setActiveOrderDoc(null)
@@ -372,8 +434,8 @@ export default function App() {
     toast('Signed out.')
   }
 
-  const openAuth = (preferredRole = 'customer', mode = 'signup') => {
-    setAuthModal({ open: true, role: preferredRole, mode })
+  const openAuth = (preferredPortal = 'customer', mode = 'signup') => {
+    setAuthModal({ open: true, portal: preferredPortal, mode })
   }
 
   const availableOpenCount = openOrders.filter(
@@ -387,7 +449,7 @@ export default function App() {
     openOrders.find((o) => o.id === orderId) ||
     null
 
-  const appMode = page === 'customer' || page === 'artisan' || page === 'order'
+  const appMode = page === 'customer' || page === 'artisan' || page === 'order' || page === 'admin'
 
   return (
     <div className="min-h-screen text-espresso">
@@ -395,9 +457,9 @@ export default function App() {
         <div className="border-b border-sand-300 bg-sand-100/90 px-5 py-2 text-center text-[11px] text-walnut">
           <span className="inline-flex items-center gap-2 font-medium">
             <AlertTriangle size={13} className="shrink-0 text-clay-600" />
-            Running in local browser mode — everything saves across refreshes on this device. Connect{' '}
-            <code className="font-mono font-semibold text-espresso">VITE_FIREBASE_*</code> keys for
-            multi-device cloud sync.
+            Local browser mode — customer/artisan separation & admin approval are active locally.
+            Connect <code className="font-mono font-semibold text-espresso">VITE_FIREBASE_*</code>{' '}
+            keys for live multi-device sync.
           </span>
         </div>
       )}
@@ -405,10 +467,11 @@ export default function App() {
       <Header
         page={page}
         navigate={navigate}
-        role={role}
+        role={isApprovedArtisan ? role : 'customer'}
         setRole={setRole}
         user={user}
         profile={profile}
+        isAdmin={isAdmin}
         notifications={notifications}
         onOpenAuth={openAuth}
         onOpenProfile={() => setProfileOpen(true)}
@@ -440,44 +503,48 @@ export default function App() {
               Open your Glassbox workspace.
             </h1>
             <p className="mt-3 text-sm leading-relaxed text-walnut">
-              Sign in or create an account to post custom commissions, send quotes, share progress
-              photos, and chat across devices.
+              Sign in as a Customer to commission handmade pieces, or apply through the Artisan
+              portal to become a verified maker.
             </p>
             <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
-              <Button onClick={() => openAuth(role, 'signup')}>Create account</Button>
-              <Button variant="secondary" onClick={() => openAuth(role, 'login')}>
-                Sign in
+              <Button onClick={() => openAuth('customer', 'signup')}>Customer sign in</Button>
+              <Button variant="secondary" onClick={() => openAuth('artisan', 'signup')}>
+                Artisan portal
               </Button>
             </div>
           </div>
         </main>
       ) : (
         <main className="mx-auto flex max-w-7xl gap-7 px-5 py-7 lg:px-8 lg:py-9">
-          <SideNav
-            role={role}
-            tab={role === 'customer' ? customerTab : artisanTab}
-            setTab={role === 'customer' ? setCustomerTab : setArtisanTab}
-            navigate={navigate}
-            onOpenProfile={() => setProfileOpen(true)}
-            onLogout={handleLogout}
-            counts={{
-              customerOrders: customerOrders.filter((o) =>
-                ['New Request', 'Accepted', 'In Progress', 'Ready to Deliver'].includes(o.status),
-              ).length,
-              openRequests: availableOpenCount,
-              activeAssigned: assignedOrders.filter((o) =>
-                ['Accepted', 'In Progress', 'Ready to Deliver'].includes(o.status),
-              ).length,
-              portfolio: myPortfolio.length,
-            }}
-          />
+          {page !== 'admin' && (
+            <SideNav
+              role={role}
+              isApprovedArtisan={isApprovedArtisan}
+              isAdmin={isAdmin}
+              tab={isApprovedArtisan && role === 'artisan' ? artisanTab : customerTab}
+              setTab={isApprovedArtisan && role === 'artisan' ? setArtisanTab : setCustomerTab}
+              navigate={navigate}
+              onOpenProfile={() => setProfileOpen(true)}
+              onLogout={handleLogout}
+              counts={{
+                customerOrders: customerOrders.filter((o) =>
+                  ['New Request', 'Accepted', 'In Progress', 'Ready to Deliver'].includes(o.status),
+                ).length,
+                openRequests: availableOpenCount,
+                activeAssigned: assignedOrders.filter((o) =>
+                  ['Accepted', 'In Progress', 'Ready to Deliver'].includes(o.status),
+                ).length,
+                portfolio: myPortfolio.length,
+              }}
+            />
+          )}
 
           <div className="min-w-0 flex-1">
-            {appMode && page !== 'order' && (
+            {appMode && (page === 'customer' || (page === 'artisan' && isApprovedArtisan)) && (
               <MobileWorkspaceTabs
-                role={role}
-                tab={role === 'customer' ? customerTab : artisanTab}
-                setTab={role === 'customer' ? setCustomerTab : setArtisanTab}
+                role={isApprovedArtisan && role === 'artisan' ? 'artisan' : 'customer'}
+                tab={isApprovedArtisan && role === 'artisan' ? artisanTab : customerTab}
+                setTab={isApprovedArtisan && role === 'artisan' ? setArtisanTab : setCustomerTab}
                 navigate={navigate}
               />
             )}
@@ -501,7 +568,7 @@ export default function App() {
                       customerId: user.uid,
                       customerName: actor.displayName,
                     })
-                    toast('Commission published! Local artisans can quote now.')
+                    toast('Commission published! Verified artisans can quote now.')
                     return id
                   } catch (err) {
                     toast(err.message || 'Could not publish commission.', 'error')
@@ -531,55 +598,83 @@ export default function App() {
               />
             )}
 
-            {page === 'artisan' && (
-              <ArtisanWorkspace
-                tab={artisanTab}
-                setTab={(next) => {
-                  setArtisanTab(next)
-                  window.location.hash = `#/artisan/${next}`
-                }}
-                user={user}
-                openOrders={openOrders}
-                assignedOrders={assignedOrders}
-                portfolio={myPortfolio}
-                onOpenOrder={openOrder}
-                onOpenQuote={(order, existingQuote = null) =>
-                  setQuoteModal({ open: true, order, existingQuote })
-                }
-                onDeclineOrder={(order) =>
-                  setConfirmState({
-                    title: 'Pass on this request?',
-                    message: `"${order.title}" will be hidden from your queue. Other artisans can still quote on it.`,
-                    confirmLabel: 'Pass on request',
-                    danger: false,
-                    onConfirm: async () => {
-                      await declineOrderAsArtisan(order.id, user.uid)
-                      toast('Request removed from your queue.')
-                    },
-                  })
-                }
-                onAdvanceOrder={async (order, nextStatus) => {
-                  try {
-                    await advanceOrderStatus(order, nextStatus, actor)
-                    toast(`Order moved to ${nextStatus}.`)
-                  } catch (err) {
-                    toast(err.message || 'Could not update order.', 'error')
+            {page === 'artisan' &&
+              (isApprovedArtisan ? (
+                <ArtisanWorkspace
+                  tab={artisanTab}
+                  setTab={(next) => {
+                    setArtisanTab(next)
+                    window.location.hash = `#/artisan/${next}`
+                  }}
+                  user={user}
+                  openOrders={openOrders}
+                  assignedOrders={assignedOrders}
+                  portfolio={myPortfolio}
+                  onOpenOrder={openOrder}
+                  onOpenQuote={(order, existingQuote = null) =>
+                    setQuoteModal({ open: true, order, existingQuote })
                   }
-                }}
-                onAddPortfolio={() => setPortfolioOpen(true)}
-                onDeletePortfolio={(item) =>
-                  setConfirmState({
-                    title: 'Delete portfolio piece?',
-                    message: `Remove "${item.title}" from your portfolio gallery?`,
-                    confirmLabel: 'Delete piece',
-                    onConfirm: async () => {
-                      await deletePortfolioItem(item.id)
-                      toast('Portfolio piece removed.')
-                    },
-                  })
-                }
-              />
-            )}
+                  onDeclineOrder={(order) =>
+                    setConfirmState({
+                      title: 'Pass on this request?',
+                      message: `"${order.title}" will be hidden from your queue. Other artisans can still quote on it.`,
+                      confirmLabel: 'Pass on request',
+                      danger: false,
+                      onConfirm: async () => {
+                        await declineOrderAsArtisan(order.id, user.uid)
+                        toast('Request removed from your queue.')
+                      },
+                    })
+                  }
+                  onAdvanceOrder={async (order, nextStatus) => {
+                    try {
+                      await advanceOrderStatus(order, nextStatus, actor)
+                      toast(`Order moved to ${nextStatus}.`)
+                    } catch (err) {
+                      toast(err.message || 'Could not update order.', 'error')
+                    }
+                  }}
+                  onAddPortfolio={() => setPortfolioOpen(true)}
+                  onDeletePortfolio={(item) =>
+                    setConfirmState({
+                      title: 'Delete portfolio piece?',
+                      message: `Remove "${item.title}" from your portfolio gallery?`,
+                      confirmLabel: 'Delete piece',
+                      onConfirm: async () => {
+                        await deletePortfolioItem(item.id)
+                        toast('Portfolio piece removed.')
+                      },
+                    })
+                  }
+                />
+              ) : (
+                <ArtisanApplicationGate
+                  user={user}
+                  profile={profile}
+                  isAdmin={isAdmin}
+                  toast={toast}
+                  onGoCustomer={() => navigate('customer', 'overview')}
+                  onOpenAdmin={() => navigate('admin')}
+                />
+              ))}
+
+            {page === 'admin' &&
+              (isAdmin ? (
+                <AdminPanel
+                  onBack={() => navigate(isApprovedArtisan ? role : 'customer', 'overview')}
+                  toast={toast}
+                />
+              ) : (
+                <div className="editorial-card rounded-2xl p-10 text-center">
+                  <p className="font-display text-xl text-espresso">Admin access required</p>
+                  <p className="mt-2 text-xs text-walnut">
+                    Only designated Glassbox admins can approve artisan applications.
+                  </p>
+                  <Button className="mt-5" onClick={() => navigate('customer', 'overview')}>
+                    Back to Customer workspace
+                  </Button>
+                </div>
+              ))}
 
             {page === 'order' &&
               (activeOrder ? (
@@ -589,8 +684,10 @@ export default function App() {
                   profile={profile}
                   toast={toast}
                   onBack={() =>
-                    navigate(activeOrder.customerId === user.uid ? 'customer' : 'artisan',
-                      activeOrder.customerId === user.uid ? 'orders' : 'active')
+                    navigate(
+                      activeOrder.customerId === user.uid ? 'customer' : 'artisan',
+                      activeOrder.customerId === user.uid ? 'orders' : 'active',
+                    )
                   }
                   onOpenQuote={(order, existingQuote = null) =>
                     setQuoteModal({ open: true, order, existingQuote })
@@ -647,7 +744,7 @@ export default function App() {
                   <p className="mt-2 text-xs text-walnut">
                     This commission may have been deleted or you don’t have access to it.
                   </p>
-                  <Button className="mt-5" onClick={() => navigate(role)}>
+                  <Button className="mt-5" onClick={() => navigate('customer')}>
                     Return to workspace
                   </Button>
                 </div>
@@ -658,12 +755,11 @@ export default function App() {
 
       <AuthModal
         open={authModal.open}
-        initialRole={authModal.role}
+        initialPortal={authModal.portal}
         initialMode={authModal.mode}
         onClose={() => setAuthModal((prev) => ({ ...prev, open: false }))}
-        onSuccess={(chosenRole, message) => {
-          setRole(chosenRole)
-          navigate(chosenRole, 'overview')
+        onSuccess={(chosenPortal, message) => {
+          navigate(chosenPortal, 'overview')
           toast(message)
         }}
       />
@@ -674,6 +770,7 @@ export default function App() {
           onClose={() => setProfileOpen(false)}
           user={user}
           profile={profile}
+          onOpenApplyArtisan={() => navigate('artisan')}
           toast={toast}
         />
       )}

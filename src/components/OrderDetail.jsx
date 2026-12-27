@@ -53,6 +53,7 @@ export default function OrderDetail({
 }) {
   const isCustomer = order?.customerId === user?.uid
   const isAssignedArtisan = order?.artisanId === user?.uid
+  const isApprovedArtisan = profile?.artisanStatus === 'approved'
   const canSeeAllQuotes = isCustomer || isAssignedArtisan
   const canPostUpdates = isAssignedArtisan && !['Cancelled', 'New Request'].includes(order?.status)
 
@@ -283,7 +284,7 @@ export default function OrderDetail({
                     : 'Pricing agreed for this commission.'}
                 </p>
               </div>
-              {!isCustomer && order.status === 'New Request' && (
+              {!isCustomer && isApprovedArtisan && order.status === 'New Request' && (
                 <Button size="sm" onClick={() => onOpenQuote(order, ownQuote)}>
                   {ownQuote ? 'Edit quote' : 'Send quote'}
                 </Button>

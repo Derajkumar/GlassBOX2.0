@@ -39,6 +39,14 @@
         { "fieldPath": "recipientId", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "artisanStatus", "order": "ASCENDING" },
+        { "fieldPath": "artisanAppliedAt", "order": "DESCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

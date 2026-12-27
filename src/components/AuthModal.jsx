@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, Eye, EyeOff, Loader2, Sparkles } from 'lucide-react'
+import { ArrowRight, Eye, EyeOff, Loader2, PhoneCall, ShieldCheck } from 'lucide-react'
 import { Button, Modal } from './ui'
 import {
   sendResetEmail,
@@ -13,16 +13,17 @@ import { mapAuthError } from '../utils/format'
 export default function AuthModal({
   open,
   onClose,
-  initialRole = 'customer',
-  initialMode = 'signup',
+  initialPortal = 'customer', // 'customer' | 'artisan'
+  initialMode = 'signup', // 'signup' | 'login' | 'reset'
   onSuccess,
 }) {
-  const [mode, setMode] = useState(initialMode) // 'signup' | 'login' | 'reset'
-  const [role, setRole] = useState(initialRole)
-  const [step, setStep] = useState(1) // step 2 for artisan profile details during signup
+  const [portal, setPortal] = useState(initialPortal)
+  const [mode, setMode] = useState(initialMode)
+  const [step, setStep] = useState(1) // step 2 collects artisan application details
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [displayName, setDisplayName] = useState('')
+  const [phone, setPhone] = useState('')
   const [craft, setCraft] = useState('')
   const [city, setCity] = useState('')
   const [bio, setBio] = useState('')
@@ -33,13 +34,13 @@ export default function AuthModal({
 
   useEffect(() => {
     if (open) {
+      setPortal(initialPortal)
       setMode(initialMode)
-      setRole(initialRole)
       setStep(1)
       setError('')
       setNotice('')
     }
-  }, [open, initialMode, initialRole])
+  }, [open, initialPortal, initialMode])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -63,9 +64,9 @@ export default function AuthModal({
       return
     }
 
-    if (mode === 'signup' && role === 'artisan' && step === 1) {
+    if (mode === 'signup' && portal === 'artisan' && step === 1) {
       if (!displayName.trim()) {
-        setError('Please enter your name or studio name.')
+        setError('Please enter your studio or full name.')
         return
       }
       if (!email.trim() || password.length < 6) {
@@ -76,26 +77,39 @@ export default function AuthModal({
       return
     }
 
+    if (mode === 'signup' && portal === 'artisan' && step === 2) {
+      if (!phone.trim() || phone.trim().length < 7) {
+        setError('Please enter a valid phone number so our admin can call to verify your studio.')
+        return
+      }
+    }
+
     setBusy(true)
     try {
       if (mode === 'login') {
         await signInWithEmail({ email, password })
-        onSuccess?.(role, 'Welcome back to Glassbox!')
+        onSuccess?.(
+          portal,
+          portal === 'artisan'
+            ? 'Signed in. Checking your Artisan Studio approval status…'
+            : 'Welcome back to Glassbox!',
+        )
       } else {
         await signUpWithEmail({
           email,
           password,
           displayName,
-          role,
+          applyAsArtisan: portal === 'artisan',
+          phone,
           craft,
           city,
           bio,
         })
         onSuccess?.(
-          role,
-          role === 'artisan'
-            ? 'Your artisan studio is live!'
-            : 'Welcome to Glassbox! Ready for your first idea.',
+          portal,
+          portal === 'artisan'
+            ? 'Application submitted! Our admin will call you shortly to approve Artisan Studio access.'
+            : 'Welcome to Glassbox! Ready for your first commission.',
         )
       }
       onClose()
@@ -108,10 +122,28 @@ export default function AuthModal({
 
   const handleGoogle = async () => {
     setError('')
+    if (portal === 'artisan' && mode === 'signup' && (!phone.trim() || phone.trim().length < 7)) {
+      if (step === 1) {
+        setStep(2)
+        setNotice('Enter your phone & studio details first, or click Google below after filling them.')
+        return
+      }
+      setError('Enter your phone number so our admin can call to verify your studio.')
+      return
+    }
     setBusy(true)
     try {
-      await signInWithGoogle(role)
-      onSuccess?.(role, isFirebaseConfigured ? 'Signed in with Google!' : 'Entered local studio mode!')
+      await signInWithGoogle(
+        portal === 'artisan' && mode === 'signup' ? { phone, craft, city, bio } : null,
+      )
+      onSuccess?.(
+        portal,
+        isFirebaseConfigured
+          ? portal === 'artisan' && mode === 'signup'
+            ? 'Signed in with Google! Your artisan application is pending admin verification.'
+            : 'Signed in with Google!'
+          : 'Entered local browser mode!',
+      )
       onClose()
     } catch (err) {
       setError(mapAuthError(err))
@@ -124,16 +156,20 @@ export default function AuthModal({
     mode === 'reset'
       ? 'Reset your password'
       : step === 2
-        ? 'Your maker studio'
-        : mode === 'signup'
-          ? 'Join Glassbox'
-          : 'Welcome back'
+        ? 'Artisan verification details'
+        : portal === 'artisan'
+          ? mode === 'signup'
+            ? 'Apply as an Artisan'
+            : 'Artisan Studio Sign In'
+          : mode === 'signup'
+            ? 'Create Customer Account'
+            : 'Customer Sign In'
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      eyebrow={mode === 'reset' ? 'Account recovery' : 'Glassbox accounts'}
+      eyebrow={portal === 'artisan' ? 'Artisan portal · Admin verified' : 'Customer portal'}
       title={title}
     >
       {error && (
@@ -155,19 +191,23 @@ export default function AuthModal({
 
       {mode !== 'reset' && step === 1 && (
         <fieldset className="mb-5">
-          <legend className="sr-only">Choose how you want to use Glassbox</legend>
+          <legend className="sr-only">Choose portal</legend>
           <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-sand-300 bg-sand-100 p-1">
             {[
-              ['customer', 'I have an idea'],
-              ['artisan', 'I make things'],
+              ['customer', 'Customer'],
+              ['artisan', 'Artisan (Verified)'],
             ].map(([value, label]) => (
               <button
                 key={value}
                 type="button"
-                aria-pressed={role === value}
-                onClick={() => setRole(value)}
+                aria-pressed={portal === value}
+                onClick={() => {
+                  setPortal(value)
+                  setError('')
+                  setNotice('')
+                }}
                 className={`rounded-lg py-2.5 text-xs font-semibold transition ${
-                  role === value
+                  portal === value
                     ? 'bg-espresso text-ivory shadow-sm'
                     : 'text-walnut hover:text-espresso'
                 }`}
@@ -176,6 +216,11 @@ export default function AuthModal({
               </button>
             ))}
           </div>
+          <p className="mt-2 text-[11px] text-walnut">
+            {portal === 'customer'
+              ? 'Customers can commission pieces, compare quotes, chat, and review makers.'
+              : 'Approved artisans can both craft commissions and commission pieces from others.'}
+          </p>
         </fieldset>
       )}
 
@@ -185,7 +230,8 @@ export default function AuthModal({
             {mode === 'signup' && (
               <div>
                 <label htmlFor="auth-name" className="mb-1.5 block text-xs font-semibold text-espresso">
-                  Full name or studio name <span className="text-clay-600">*</span>
+                  {portal === 'artisan' ? 'Studio or full name' : 'Full name'}{' '}
+                  <span className="text-clay-600">*</span>
                 </label>
                 <input
                   id="auth-name"
@@ -195,7 +241,7 @@ export default function AuthModal({
                   required
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="e.g. Meera Crafts or Ananya Rao"
+                  placeholder={portal === 'artisan' ? 'e.g. Meera Woodcraft Studio' : 'e.g. Ananya Rao'}
                   className="field-input"
                 />
               </div>
@@ -271,43 +317,64 @@ export default function AuthModal({
 
         {step === 2 && (
           <>
-            <p className="flex items-center gap-2 rounded-xl bg-clay-50 px-3.5 py-2.5 text-xs text-clay-700">
-              <Sparkles size={14} className="shrink-0" />
-              These details appear on your public maker card so customers can discover you.
-            </p>
+            <div className="flex items-start gap-2.5 rounded-xl border border-ochre-100 bg-ochre-50 px-3.5 py-3 text-xs text-ochre-600">
+              <PhoneCall size={16} className="mt-0.5 shrink-0" />
+              <p className="leading-relaxed">
+                To keep Glassbox trustworthy, our admin team will <strong>call your phone</strong> to
+                verify your studio before unlocking Artisan access.
+              </p>
+            </div>
             <div>
-              <label htmlFor="artisan-craft" className="mb-1.5 block text-xs font-semibold text-espresso">
-                Your craft or specialty <span className="text-clay-600">*</span>
+              <label htmlFor="artisan-phone" className="mb-1.5 block text-xs font-semibold text-espresso">
+                Phone number (for admin verification call) <span className="text-clay-600">*</span>
               </label>
               <input
-                id="artisan-craft"
-                name="craft"
-                type="text"
+                id="artisan-phone"
+                name="tel"
+                type="tel"
+                autoComplete="tel"
                 required
-                value={craft}
-                onChange={(e) => setCraft(e.target.value)}
-                placeholder="e.g. Turned woodwork & brass lighting"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="e.g. +91 98765 43210"
                 className="field-input"
               />
             </div>
-            <div>
-              <label htmlFor="artisan-city" className="mb-1.5 block text-xs font-semibold text-espresso">
-                City / state <span className="text-clay-600">*</span>
-              </label>
-              <input
-                id="artisan-city"
-                name="city"
-                type="text"
-                required
-                value={city}
-                onChange={(e) => setCity(e.target.value)}
-                placeholder="e.g. Jaipur, Rajasthan"
-                className="field-input"
-              />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="artisan-craft" className="mb-1.5 block text-xs font-semibold text-espresso">
+                  Craft / specialty <span className="text-clay-600">*</span>
+                </label>
+                <input
+                  id="artisan-craft"
+                  name="craft"
+                  type="text"
+                  required
+                  value={craft}
+                  onChange={(e) => setCraft(e.target.value)}
+                  placeholder="e.g. Woodwork & carving"
+                  className="field-input"
+                />
+              </div>
+              <div>
+                <label htmlFor="artisan-city" className="mb-1.5 block text-xs font-semibold text-espresso">
+                  City / state <span className="text-clay-600">*</span>
+                </label>
+                <input
+                  id="artisan-city"
+                  name="city"
+                  type="text"
+                  required
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  placeholder="e.g. Jaipur, RJ"
+                  className="field-input"
+                />
+              </div>
             </div>
             <div>
               <label htmlFor="artisan-bio" className="mb-1.5 block text-xs font-semibold text-espresso">
-                Short bio <span className="font-normal text-taupe">(optional)</span>
+                Workshop experience & tools
               </label>
               <textarea
                 id="artisan-bio"
@@ -316,7 +383,7 @@ export default function AuthModal({
                 maxLength={500}
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
-                placeholder="Tell customers about your workshop, materials, and style..."
+                placeholder="Tell our admin about your craft, materials, and experience..."
                 className="field-input resize-y"
               />
             </div>
@@ -327,13 +394,15 @@ export default function AuthModal({
           {busy ? <Loader2 size={16} className="animate-spin" /> : null}
           {mode === 'reset'
             ? 'Send reset link'
-            : mode === 'signup' && role === 'artisan' && step === 1
-              ? 'Continue to studio profile'
+            : mode === 'signup' && portal === 'artisan' && step === 1
+              ? 'Continue to verification details'
               : mode === 'signup'
-                ? role === 'artisan'
-                  ? 'Launch my maker studio'
-                  : 'Create account'
-                : 'Sign in'}
+                ? portal === 'artisan'
+                  ? 'Submit artisan application'
+                  : 'Create customer account'
+                : portal === 'artisan'
+                  ? 'Sign in to Artisan Studio'
+                  : 'Sign in as Customer'}
           {!busy && <ArrowRight size={15} />}
         </Button>
 
@@ -348,7 +417,7 @@ export default function AuthModal({
         )}
       </form>
 
-      {mode !== 'reset' && step === 1 && (
+      {mode !== 'reset' && (step === 1 || portal === 'artisan') && (
         <>
           <div className="my-5 flex items-center gap-3 text-[11px] uppercase tracking-[0.16em] text-taupe">
             <span className="h-px flex-1 bg-sand-300" />
@@ -382,13 +451,19 @@ export default function AuthModal({
             </svg>
             {isFirebaseConfigured ? 'Continue with Google' : 'Try instantly in local browser mode'}
           </Button>
+          {!isFirebaseConfigured && (
+            <p className="mt-2 flex items-center justify-center gap-1 text-[11px] text-taupe">
+              <ShieldCheck size={12} className="text-sage-600" />
+              Connect Firebase keys to enable Google Sign-In across devices.
+            </p>
+          )}
         </>
       )}
 
       <p className="mt-5 text-center text-xs text-walnut">
         {mode === 'login' ? (
           <>
-            New to Glassbox?{' '}
+            New here?{' '}
             <button
               type="button"
               onClick={() => {
@@ -398,7 +473,7 @@ export default function AuthModal({
               }}
               className="font-semibold text-clay-600 hover:underline"
             >
-              Create an account
+              {portal === 'artisan' ? 'Apply as an Artisan' : 'Create Customer Account'}
             </button>
           </>
         ) : mode === 'reset' ? (

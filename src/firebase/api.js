@@ -31,6 +31,7 @@ import {
   localAddOrderUpdate,
   localAddPortfolioItem,
   localAdvanceOrderStatus,
+  localApplyForArtisan,
   localCancelOrder,
   localCompleteDemoPayment,
   localCreateOrder,
@@ -43,12 +44,14 @@ import {
   localMarkAllNotificationsRead,
   localMarkNotificationRead,
   localQuickDemo,
+  localReviewArtisanApplication,
   localSaveUserProfile,
   localSendOrderMessage,
   localSignIn,
   localSignUp,
   localSubmitOrderReview,
   localSubmitQuote,
+  localSubscribeArtisanApplications,
   localSubscribeAssignedOrders,
   localSubscribeCustomerOrders,
   localSubscribeMakers,
@@ -76,17 +79,35 @@ export function watchAuth(callback) {
 
 export async function signUpWithEmail(payload) {
   if (!isFirebaseConfigured || !auth || !db) return localSignUp(payload)
-  const { email, password, displayName, role = 'customer', craft = '', city = '', bio = '' } = payload
+  const {
+    email,
+    password,
+    displayName,
+    applyAsArtisan = false,
+    phone = '',
+    craft = '',
+    city = '',
+    bio = '',
+  } = payload
+
+  if (applyAsArtisan && (!phone.trim() || phone.trim().length < 7)) {
+    throw new Error('Phone number is required so our admin can call to verify your studio.')
+  }
+
   const cred = await createUserWithEmailAndPassword(auth, email.trim(), password)
-  const cleanName = (displayName || email.split('@')[0] || 'Maker').trim().slice(0, 80)
+  const cleanName = (displayName || email.split('@')[0] || 'Member').trim().slice(0, 80)
   await updateProfile(cred.user, { displayName: cleanName })
 
   const profile = {
     uid: cred.user.uid,
     email: email.trim().slice(0, 200),
     displayName: cleanName,
-    role: role === 'artisan' ? 'artisan' : 'customer',
-    isArtisan: role === 'artisan',
+    role: 'customer',
+    isArtisan: false,
+    artisanStatus: applyAsArtisan ? 'pending' : 'none',
+    artisanAppliedAt: applyAsArtisan ? serverTimestamp() : null,
+    artisanReviewedNote: '',
+    phone: (phone || '').trim().slice(0, 30),
     craft: (craft || '').trim().slice(0, 100),
     city: (city || '').trim().slice(0, 100),
     bio: (bio || '').trim().slice(0, 500),
@@ -95,9 +116,6 @@ export async function signUpWithEmail(payload) {
     updatedAt: serverTimestamp(),
   }
   await setDoc(doc(db, 'users', cred.user.uid), profile)
-  if (profile.isArtisan) {
-    await syncMakerStorefront(profile)
-  }
   return profile
 }
 
@@ -107,27 +125,31 @@ export async function signInWithEmail(payload) {
   return cred.user
 }
 
-export async function signInWithGoogle(preferredRole = 'customer') {
-  if (!isFirebaseConfigured || !auth || !db) return localQuickDemo(preferredRole)
+export async function signInWithGoogle(artisanApplication = null) {
+  if (!isFirebaseConfigured || !auth || !db) return localQuickDemo()
   const cred = await signInWithPopup(auth, googleProvider)
   const userRef = doc(db, 'users', cred.user.uid)
   const snap = await getDoc(userRef)
   if (!snap.exists()) {
+    const applying = Boolean(artisanApplication?.phone && artisanApplication.phone.trim().length >= 7)
     const profile = {
       uid: cred.user.uid,
       email: (cred.user.email || '').slice(0, 200),
       displayName: (cred.user.displayName || 'Glassbox Member').slice(0, 80),
-      role: preferredRole === 'artisan' ? 'artisan' : 'customer',
-      isArtisan: preferredRole === 'artisan',
-      craft: '',
-      city: '',
-      bio: '',
+      role: 'customer',
+      isArtisan: false,
+      artisanStatus: applying ? 'pending' : 'none',
+      artisanAppliedAt: applying ? serverTimestamp() : null,
+      artisanReviewedNote: '',
+      phone: applying ? artisanApplication.phone.trim().slice(0, 30) : '',
+      craft: applying ? (artisanApplication.craft || '').trim().slice(0, 100) : '',
+      city: applying ? (artisanApplication.city || '').trim().slice(0, 100) : '',
+      bio: applying ? (artisanApplication.bio || '').trim().slice(0, 500) : '',
       avatarDataUrl: null,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     }
     await setDoc(userRef, profile)
-    if (profile.isArtisan) await syncMakerStorefront(profile)
   }
   return cred.user
 }
@@ -150,13 +172,34 @@ export function subscribeUserProfile(uid, onData, onError) {
   return onSnapshot(
     doc(db, 'users', uid),
     (snap) => {
-      onData(snap.exists() ? { id: snap.id, ...snap.data() } : null)
+      const data = snap.exists() ? { id: snap.id, ...snap.data() } : null
+      if (data && data.artisanStatus === 'approved' && data.isArtisan) {
+        syncMakerStorefront(data).catch(() => {})
+      }
+      onData(data)
     },
     onError,
   )
 }
 
-export async function ensureUserProfile(user, fallbackRole = 'customer') {
+export function subscribeAdminStatus(uid, onData) {
+  if (!uid) {
+    onData(false)
+    return () => {}
+  }
+  if (!isFirebaseConfigured || !db) {
+    // In local browser demo mode, allow testing the Admin Approvals panel directly
+    onData(true)
+    return () => {}
+  }
+  return onSnapshot(
+    doc(db, 'admins', uid),
+    (snap) => onData(snap.exists()),
+    () => onData(false),
+  )
+}
+
+export async function ensureUserProfile(user) {
   if (!isFirebaseConfigured || !db) return null
   const userRef = doc(db, 'users', user.uid)
   const snap = await getDoc(userRef)
@@ -165,8 +208,12 @@ export async function ensureUserProfile(user, fallbackRole = 'customer') {
     uid: user.uid,
     email: (user.email || '').slice(0, 200),
     displayName: (user.displayName || user.email?.split('@')[0] || 'Glassbox Member').slice(0, 80),
-    role: fallbackRole === 'artisan' ? 'artisan' : 'customer',
-    isArtisan: fallbackRole === 'artisan',
+    role: 'customer',
+    isArtisan: false,
+    artisanStatus: 'none',
+    artisanAppliedAt: null,
+    artisanReviewedNote: '',
+    phone: '',
     craft: '',
     city: '',
     bio: '',
@@ -179,13 +226,9 @@ export async function ensureUserProfile(user, fallbackRole = 'customer') {
 }
 
 async function syncMakerStorefront(profile) {
+  if (!isFirebaseConfigured || !db) return
   const makerRef = doc(db, 'makers', profile.uid)
-  if (!profile.isArtisan) {
-    try {
-      await deleteDoc(makerRef)
-    } catch {
-      // ignore if doc doesn't exist
-    }
+  if (profile.artisanStatus !== 'approved' || !profile.isArtisan) {
     return
   }
   await setDoc(makerRef, {
@@ -204,18 +247,18 @@ export async function saveUserProfile(uid, updates) {
   const ref = doc(db, 'users', uid)
   const snap = await getDoc(ref)
   const existing = snap.exists() ? snap.data() : {}
+  const isApproved = existing.artisanStatus === 'approved'
+  const nextRole = isApproved && updates.role === 'artisan' ? 'artisan' : 'customer'
   const nextProfile = {
     uid,
     email: (existing.email || auth.currentUser?.email || '').slice(0, 200),
     displayName: (updates.displayName ?? existing.displayName ?? 'Member').trim().slice(0, 80),
-    role:
-      updates.role === 'artisan'
-        ? 'artisan'
-        : updates.role === 'customer'
-          ? 'customer'
-          : existing.role || 'customer',
-    isArtisan:
-      typeof updates.isArtisan === 'boolean' ? updates.isArtisan : Boolean(existing.isArtisan),
+    role: nextRole,
+    isArtisan: Boolean(existing.isArtisan),
+    artisanStatus: existing.artisanStatus || 'none',
+    artisanAppliedAt: existing.artisanAppliedAt ?? null,
+    artisanReviewedNote: existing.artisanReviewedNote || '',
+    phone: (updates.phone ?? existing.phone ?? '').trim().slice(0, 30),
     craft: (updates.craft ?? existing.craft ?? '').trim().slice(0, 100),
     city: (updates.city ?? existing.city ?? '').trim().slice(0, 100),
     bio: (updates.bio ?? existing.bio ?? '').trim().slice(0, 500),
@@ -228,8 +271,78 @@ export async function saveUserProfile(uid, updates) {
   if (auth.currentUser && nextProfile.displayName) {
     await updateProfile(auth.currentUser, { displayName: nextProfile.displayName }).catch(() => {})
   }
-  await syncMakerStorefront(nextProfile)
+  if (isApproved) {
+    await syncMakerStorefront(nextProfile)
+  }
   return nextProfile
+}
+
+export async function applyForArtisan(uid, { displayName, phone, craft, city, bio }) {
+  if (!isFirebaseConfigured || !db) {
+    return localApplyForArtisan(uid, { displayName, phone, craft, city, bio })
+  }
+  if (!phone?.trim() || phone.trim().length < 7) {
+    throw new Error('Please enter a valid phone number for our verification call.')
+  }
+  const ref = doc(db, 'users', uid)
+  const snap = await getDoc(ref)
+  const existing = snap.exists() ? snap.data() : {}
+  if (existing.artisanStatus === 'approved') {
+    throw new Error('Your studio is already approved.')
+  }
+  await updateDoc(ref, {
+    displayName: (displayName ?? existing.displayName ?? 'Artisan').trim().slice(0, 80),
+    phone: phone.trim().slice(0, 30),
+    craft: (craft || '').trim().slice(0, 100),
+    city: (city || '').trim().slice(0, 100),
+    bio: (bio || '').trim().slice(0, 500),
+    artisanStatus: 'pending',
+    artisanAppliedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  })
+}
+
+/* ---------- Admin Review ---------- */
+
+export function subscribeArtisanApplications(statusFilter, onData, onError) {
+  if (!isFirebaseConfigured || !db) return localSubscribeArtisanApplications(statusFilter, onData)
+  const q =
+    statusFilter === 'all'
+      ? query(collection(db, 'users'), where('artisanStatus', 'in', ['pending', 'approved', 'rejected']), limit(50))
+      : query(
+          collection(db, 'users'),
+          where('artisanStatus', '==', statusFilter),
+          orderBy('artisanAppliedAt', 'desc'),
+          limit(50),
+        )
+  return onSnapshot(
+    q,
+    (snap) => onData(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+    onError,
+  )
+}
+
+export async function reviewArtisanApplication(targetUid, decision, note = '') {
+  if (!isFirebaseConfigured || !db) return localReviewArtisanApplication(targetUid, decision, note)
+  const approved = decision === 'approved'
+  await updateDoc(doc(db, 'users', targetUid), {
+    artisanStatus: approved ? 'approved' : 'rejected',
+    isArtisan: approved,
+    artisanReviewedNote: (note || '').trim().slice(0, 300),
+    updatedAt: serverTimestamp(),
+  })
+  if (auth.currentUser) {
+    createNotification({
+      recipientId: targetUid,
+      actorId: auth.currentUser.uid,
+      type: approved ? 'quote_accepted' : 'quote_declined',
+      orderId: null,
+      title: approved ? 'Your Artisan Studio is approved!' : 'Artisan application update',
+      body: approved
+        ? 'Welcome! You can now switch into Artisan Studio from the top bar.'
+        : note?.trim() || 'Please update your studio details and re-apply.',
+    }).catch(() => {})
+  }
 }
 
 /* ---------- Public Makers & Portfolio ---------- */
